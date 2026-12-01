@@ -1,4 +1,4 @@
-// worker.js - Long-Term Average Spectrum (LTAS) & 31-Band EQ Difference
+// worker.js - Long-Term Average Spectrum (LTAS), 31-Band EQ Difference & 24-Bit WAV Encoder
 
 const ISO_BANDS = [
   20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160,
@@ -6,7 +6,7 @@ const ISO_BANDS = [
   2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000
 ];
 
-// Precompute Hann Window & Bit-Reversal untuk FFT 4096
+// Precompute Hann Window untuk FFT 4096
 const FFT_SIZE = 4096;
 const HANN_WINDOW = new Float32Array(FFT_SIZE);
 for (let i = 0; i < FFT_SIZE; i++) {
@@ -97,7 +97,7 @@ function computeAverageSpectrum(samples, sampleRate) {
   return { dbSpectrum, binHz };
 }
 
-// Hitung energi rata-rata pada tiap frekuensi ISO menggunakan Gaussian/Octave window
+// Hitung energi rata-rata pada tiap frekuensi ISO menggunakan rentang oktaf
 function sampleBands(dbSpectrum, binHz, octaveFraction) {
   return ISO_BANDS.map(centerFreq => {
     const lowFreq = centerFreq / Math.pow(2, octaveFraction);
@@ -118,8 +118,67 @@ function sampleBands(dbSpectrum, binHz, octaveFraction) {
   });
 }
 
+// Encoder 24-bit PCM WAV (3 bytes/sample little-endian)
+function encodeWav24Bit(channelBuffers, sampleRate) {
+  const numChannels = channelBuffers.length;
+  const numSamples = channelBuffers[0].length;
+  const bytesPerSample = 3;
+  const blockAlign = numChannels * bytesPerSample;
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = numSamples * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeString = (offset, str) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  // RIFF chunk descriptor
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeString(8, 'WAVE');
+
+  // fmt sub-chunk
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);           // 1 = PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 24, true);          // 24-bit
+
+  // data sub-chunk
+  writeString(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      let sample = Math.max(-1, Math.min(1, channelBuffers[ch][i]));
+      let intVal = sample < 0
+        ? Math.round(sample * 8388608)
+        : Math.round(sample * 8388607);
+
+      if (intVal > 8388607) intVal = 8388607;
+      if (intVal < -8388608) intVal = -8388608;
+
+      view.setUint8(offset, intVal & 0xff);
+      view.setUint8(offset + 1, (intVal >> 8) & 0xff);
+      view.setUint8(offset + 2, (intVal >> 16) & 0xff);
+      offset += 3;
+    }
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
 self.onmessage = (e) => {
-  if (e.data.type === 'ANALYZE') {
+  const { type } = e.data;
+
+  if (type === 'ANALYZE') {
     const {
       refSamples,
       refSampleRate,
@@ -134,11 +193,9 @@ self.onmessage = (e) => {
     const refBands = sampleBands(specRef.dbSpectrum, specRef.binHz, octaveFraction);
     const tgtBands = sampleBands(specTgt.dbSpectrum, specTgt.binHz, octaveFraction);
 
-    // Hitung selisih mentah (Ref - Target) lalu pusatkan di sekitar median/rata-rata tengah (200Hz - 5kHz)
-    // supaya tidak terjadi boost/cut global yang cuma menaikkan volume
     const rawDiffs = ISO_BANDS.map((_, i) => refBands[i] - tgtBands[i]);
 
-    // Ambil rata-rata offset dari band mid (index 10 s/d 24 -> 200Hz s/d 5kHz)
+    // Rata-rata offset di area mid (200 Hz - 5 kHz, index 10 s/d 24)
     let midSum = 0;
     let midCount = 0;
     for (let i = 10; i <= 24; i++) {
@@ -155,5 +212,11 @@ self.onmessage = (e) => {
     }));
 
     self.postMessage({ type: 'RESULT', bands });
+  }
+
+  if (type === 'ENCODE_WAV_24') {
+    const { channelBuffers, sampleRate } = e.data;
+    const blob = encodeWav24Bit(channelBuffers, sampleRate);
+    self.postMessage({ type: 'WAV_24_READY', blob });
   }
 };
