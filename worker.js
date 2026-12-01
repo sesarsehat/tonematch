@@ -120,8 +120,8 @@ function sampleBands(dbSpectrum, binHz, octaveFraction) {
 
 // Encoder 24-bit PCM WAV (3 bytes/sample little-endian)
 function encodeWav24Bit(channelBuffers, sampleRate) {
-  const numChannels = channelBuffers.length;
-  const numSamples = channelBuffers[0].length;
+  const numChannels = Array.isArray(channelBuffers) ? channelBuffers.length : 0;
+  const numSamples = numChannels > 0 && channelBuffers[0] ? channelBuffers[0].length : 0;
   const bytesPerSample = 3;
   const blockAlign = numChannels * bytesPerSample;
   const byteRate = sampleRate * blockAlign;
@@ -157,7 +157,9 @@ function encodeWav24Bit(channelBuffers, sampleRate) {
   let offset = 44;
   for (let i = 0; i < numSamples; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
-      let sample = Math.max(-1, Math.min(1, channelBuffers[ch][i]));
+      const chData = channelBuffers[ch];
+      const raw = chData && i < chData.length ? chData[i] : 0;
+      let sample = Math.max(-1, Math.min(1, raw));
       let intVal = sample < 0
         ? Math.round(sample * 8388608)
         : Math.round(sample * 8388607);
