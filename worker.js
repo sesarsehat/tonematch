@@ -118,7 +118,7 @@ function sampleBands(dbSpectrum, binHz, octaveFraction) {
   });
 }
 
-// Encoder 24-bit PCM WAV (3 bytes/sample little-endian)
+// Encoder 24-bit PCM WAV (3 bytes/sample little-endian) dengan TPDF dither 1 LSB
 function encodeWav24Bit(channelBuffers, sampleRate) {
   const numChannels = Array.isArray(channelBuffers) ? channelBuffers.length : 0;
   const numSamples = numChannels > 0 && channelBuffers[0] ? channelBuffers[0].length : 0;
@@ -159,11 +159,15 @@ function encodeWav24Bit(channelBuffers, sampleRate) {
     for (let ch = 0; ch < numChannels; ch++) {
       const chData = channelBuffers[ch];
       const raw = chData && i < chData.length ? chData[i] : 0;
-      let sample = Math.max(-1, Math.min(1, raw));
-      let intVal = sample < 0
-        ? Math.round(sample * 8388608)
-        : Math.round(sample * 8388607);
+      const sample = Math.max(-1, Math.min(1, raw));
 
+      // Triangular PDF (TPDF) dither 1 LSB sebelum pembulatan ke 24-bit
+      const tpdf = Math.random() - Math.random();
+      const scaled = sample < 0
+        ? (sample * 8388608) + tpdf
+        : (sample * 8388607) + tpdf;
+
+      let intVal = Math.round(scaled);
       if (intVal > 8388607) intVal = 8388607;
       if (intVal < -8388608) intVal = -8388608;
 
